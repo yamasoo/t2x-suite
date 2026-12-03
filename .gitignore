@@ -1,5 +1,7 @@
 # Local overrides and runtime files
 suite.local.json
+suite.local.json.bak
+suite.local.json.tmp
 __pycache__/
 *.pyc
 .DS_Store

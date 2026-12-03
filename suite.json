@@ -7,21 +7,44 @@
     "name": "Novel Studio",
     "dir": "E:\\novel-studio",
     "python": "E:\\novel-studio\\.venv\\Scripts\\python.exe",
-    "args": ["app.py", "--no-browser"],
+    "args": [
+      "app.py",
+      "--no-browser"
+    ],
     "url": "http://127.0.0.1:8765"
   },
   "t2vn": {
-    "name": "T2VN / T2C",
+    "name": "T2VN",
     "dir": "E:\\text_2_visual_novel",
     "python": "E:\\text_2_visual_novel\\venv\\Scripts\\python.exe",
-    "args": ["-m", "t2vn.server", "--no-browser"],
+    "args": [
+      "-m",
+      "t2vn.server",
+      "--no-browser"
+    ],
     "url": "http://127.0.0.1:7866"
+  },
+  "manga_studio": {
+    "name": "Manga Studio",
+    "dir": "E:\\manga-studio",
+    "python": "E:\\manga-studio\\.venv\\Scripts\\python.exe",
+    "args": [
+      "run.py",
+      "--no-open",
+      "--strict-port",
+      "--port",
+      "8010"
+    ],
+    "url": "http://127.0.0.1:8010"
   },
   "shared": {
     "library_dir": "",
     "comfyui_url": "",
-    "tagcomplete_csv": ""
+    "tagcomplete_csv": "",
+    "comic_library_dir": ""
   },
   "open_browser": true,
-  "open_targets": ["portal"]
+  "open_targets": [
+    "portal"
+  ]
 }

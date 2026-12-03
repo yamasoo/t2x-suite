@@ -1,5 +1,5 @@
-# t2x-suite unified launcher: starts Novel Studio + T2VN (with embedded T2C) + Portal
-# and injects SUITE_URL / NS_URL / T2VN_URL (plus optional shared defaults).
+# t2x-suite unified launcher: starts Novel Studio + T2VN + Manga Studio + Portal
+# and injects SUITE_URL / NS_URL / T2VN_URL / MS_URL (plus optional shared defaults).
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -30,6 +30,9 @@ $env:PYTHONIOENCODING = "utf-8"
 $env:PYTHONUTF8 = "1"
 $env:NS_URL = ($cfg.novel_studio.url).TrimEnd("/")
 $env:T2VN_URL = ($cfg.t2vn.url).TrimEnd("/")
+if ($cfg.manga_studio -and $cfg.manga_studio.url) {
+    $env:MS_URL = ($cfg.manga_studio.url).TrimEnd("/")
+}
 if ($cfg.portal -and $cfg.portal.url) {
     $env:SUITE_URL = ($cfg.portal.url).TrimEnd("/")
 }
@@ -37,6 +40,7 @@ if ($cfg.shared) {
     if ($cfg.shared.library_dir) { $env:T2X_LIBRARY_DIR = [string]$cfg.shared.library_dir }
     if ($cfg.shared.comfyui_url) { $env:T2X_COMFYUI_URL = [string]$cfg.shared.comfyui_url }
     if ($cfg.shared.tagcomplete_csv) { $env:T2X_TAGCOMPLETE_CSV = [string]$cfg.shared.tagcomplete_csv }
+    if ($cfg.shared.comic_library_dir) { $env:T2X_COMIC_LIBRARY_DIR = [string]$cfg.shared.comic_library_dir }
 }
 
 function Test-UrlListening([string]$Url) {
@@ -76,6 +80,7 @@ function Start-ServiceEntry($entry) {
 try {
     Start-ServiceEntry $cfg.novel_studio
     Start-ServiceEntry $cfg.t2vn
+    Start-ServiceEntry $cfg.manga_studio
 
     # Start t2x-suite Portal if portal/server.py exists
     $portalScript = Join-Path $root "portal\server.py"
@@ -125,7 +130,10 @@ try {
         Write-Host "  Portal       : $($cfg.portal.url)"
     }
     Write-Host "  Novel Studio : $($cfg.novel_studio.url)"
-    Write-Host "  T2VN / T2C   : $($cfg.t2vn.url)"
+    Write-Host "  T2VN         : $($cfg.t2vn.url)"
+    if ($cfg.manga_studio -and $cfg.manga_studio.url) {
+        Write-Host "  Manga Studio : $($cfg.manga_studio.url)"
+    }
     Write-Host "Press Ctrl+C to stop all services." -ForegroundColor Gray
 
     while ($true) {

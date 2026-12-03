@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""t2x-suite Portal: 唯讀跨管線總覽伺服器（純 Python 標準函式庫，僅綁 127.0.0.1）。"""
+"""t2x-suite Portal: 唯讀跨管線總覽伺服器（NS / T2VN / Manga Studio；純 Python 標準函式庫，僅綁 127.0.0.1）。"""
 from __future__ import annotations
 
 import argparse
@@ -19,7 +19,15 @@ INDEX_HTML = HERE / "index.html"
 THEMES_JSON = HERE / "themes.json"
 DEFAULT_NS_URL = "http://127.0.0.1:8765"
 DEFAULT_T2VN_URL = "http://127.0.0.1:7866"
+DEFAULT_MS_URL = "http://127.0.0.1:8010"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+SUITE_DIR = HERE.parent
+SUITE_JSON = SUITE_DIR / "suite.json"
+SUITE_LOCAL_JSON = SUITE_DIR / "suite.local.json"
+# 路徑設定面板可以改的欄位（寫進 suite.local.json；args 與 portal 本身不開放改）
+SERVICE_KEYS = ("novel_studio", "t2vn", "manga_studio")
+SERVICE_FIELDS = ("dir", "python", "url")
+SHARED_FIELDS = ("library_dir", "comic_library_dir", "comfyui_url", "tagcomplete_csv")
 
 
 def _env_url(name: str, fallback: str) -> str:
@@ -47,49 +55,62 @@ def _http_ping(url: str, timeout: float = 1.2) -> bool:
         return False
 
 
-def build_overview(ns_url: str, t2vn_url: str, comfy_hint: str = "") -> dict[str, Any]:
-    """唯讀聚合 Novel Studio 與 T2VN / T2C 的書本與服務狀態。"""
+def _ms_project_brief(p: dict[str, Any]) -> dict[str, Any]:
+    stats = p.get("stats") or {}
+    return {
+        "id": str(p.get("id") or ""),
+        "title": str(p.get("title") or p.get("id") or ""),
+        "kind": str(p.get("kind") or ""),
+        "chapters": int(stats.get("source_novels") or 0),
+        "storyboards": int(stats.get("create_storyboards") or 0),
+        "composed": int(stats.get("create_composed") or 0),
+        "pages": int(stats.get("source_pages") or 0),
+        "rendered": int(stats.get("translate_rendered") or 0),
+    }
+
+
+def _comic_block(projects: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "count": len(projects),
+        "projects": projects,
+        "storyboards": sum(p["storyboards"] for p in projects),
+        "composed": sum(p["composed"] for p in projects),
+    }
+
+
+def build_overview(ns_url: str, t2vn_url: str, comfy_hint: str = "", ms_url: str = "") -> dict[str, Any]:
+    """唯讀聚合 Novel Studio、T2VN 與 Manga Studio 的書本與服務狀態。
+
+    漫畫欄（2026-12-03 起）讀 Manga Studio 的 /api/projects：專案摘要的 ns_dir 對 NS 的書；
+    從 T2VN 搬來、沒有 ns_dir 的專案用 source.book_id 對 T2VN 的書；都對不上的只計數。
+    """
+    ms_url = (ms_url or "").strip().rstrip("/")
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         f_ns_cfg = pool.submit(_http_get_json, f"{ns_url}/api/config")
         f_ns_books = pool.submit(_http_get_json, f"{ns_url}/api/books")
         f_t2_cfg = pool.submit(_http_get_json, f"{t2vn_url}/api/settings")
         f_t2_books = pool.submit(_http_get_json, f"{t2vn_url}/api/books")
+        f_ms = pool.submit(_http_get_json, f"{ms_url}/api/projects") if ms_url else None
 
         ns_cfg_ok, ns_cfg = f_ns_cfg.result()
         ns_books_ok, ns_books_data = f_ns_books.result()
         t2_cfg_ok, t2_cfg = f_t2_cfg.result()
         t2_books_ok, t2_books_data = f_t2_books.result()
+        ms_ok, ms_data = f_ms.result() if f_ms is not None else (False, None)
 
         comfy_url = (comfy_hint or "").strip().rstrip("/")
         if not comfy_url and t2_cfg_ok and isinstance(t2_cfg, dict):
             comfy_url = str(((t2_cfg.get("comfyui") or {}).get("base_url")) or "").strip().rstrip("/")
-        f_comfy = pool.submit(_http_ping, f"{comfy_url}/system_stats") if comfy_url else None
+        comfy_online = _http_ping(f"{comfy_url}/system_stats") if comfy_url else False
 
-        t2_books = list((t2_books_data or {}).get("books") or []) if t2_books_ok and isinstance(t2_books_data, dict) else []
-        t2_library = list((t2_books_data or {}).get("library") or []) if t2_books_ok and isinstance(t2_books_data, dict) else []
-
-        comic_futures: dict[str, concurrent.futures.Future] = {}
-        if t2_books_ok:
-            for b in t2_books:
-                bid = str(b.get("book_id") or "")
-                if bid:
-                    comic_futures[bid] = pool.submit(
-                        _http_get_json,
-                        f"{t2vn_url}/api/books/{urllib.parse.quote(bid)}/comic",
-                        1.5,
-                    )
-
-        comic_by_book: dict[str, list[dict[str, Any]]] = {}
-        for bid, fut in comic_futures.items():
-            ok, payload = fut.result()
-            if ok and isinstance(payload, dict):
-                comic_by_book[bid] = list(payload.get("projects") or [])
-            else:
-                comic_by_book[bid] = []
-
-        comfy_online = f_comfy.result() if f_comfy is not None else False
-
+    t2_books = list((t2_books_data or {}).get("books") or []) if t2_books_ok and isinstance(t2_books_data, dict) else []
+    t2_library = list((t2_books_data or {}).get("library") or []) if t2_books_ok and isinstance(t2_books_data, dict) else []
     ns_books = list((ns_books_data or {}).get("books") or []) if ns_books_ok and isinstance(ns_books_data, dict) else []
+    ms_projects = list((ms_data or {}).get("projects") or []) if ms_ok and isinstance(ms_data, dict) else []
+    ns_library = ""
+    if ns_cfg_ok and isinstance(ns_cfg, dict):
+        ns_library = str(((ns_cfg.get("config") or {}).get("library")) or "").strip()
+
     lib_by_dir = {str(item.get("dir_name") or ""): item for item in t2_library if item.get("dir_name")}
     t2_by_source: dict[str, dict[str, Any]] = {}
     t2_unmatched: list[dict[str, Any]] = []
@@ -99,6 +120,16 @@ def build_overview(ns_url: str, t2vn_url: str, comfy_hint: str = "") -> dict[str
             t2_by_source[src] = b
         else:
             t2_unmatched.append(b)
+
+    def t2_block(tb: dict[str, Any] | None, default_kind: str) -> dict[str, Any]:
+        return {
+            "imported": tb is not None,
+            "book_id": str(tb.get("book_id") or "") if tb else "",
+            "chapters": int(tb.get("chapters") or 0) if tb else 0,
+            "annotated": int(tb.get("annotated") or 0) if tb else 0,
+            "reviewed": int(tb.get("reviewed") or 0) if tb else 0,
+            "source_kind": str(tb.get("source_kind") or default_kind) if tb else "",
+        }
 
     merged: list[dict[str, Any]] = []
     seen_sources: set[str] = set()
@@ -110,8 +141,6 @@ def build_overview(ns_url: str, t2vn_url: str, comfy_hint: str = "") -> dict[str
         seen_sources.add(ns_id)
         tb = t2_by_source.get(ns_id)
         lib_info = lib_by_dir.get(ns_id) or {}
-        bid = str(tb.get("book_id") or "") if tb else ""
-        comics = comic_by_book.get(bid, []) if bid else []
         merged.append({
             "key": ns_id,
             "title": str(nb.get("name") or ns_id),
@@ -126,22 +155,7 @@ def build_overview(ns_url: str, t2vn_url: str, comfy_hint: str = "") -> dict[str
                 "unit": str(nb.get("unit") or "字"),
                 "visual_cards": int(lib_info.get("visual_cards") or 0),
             },
-            "t2vn": {
-                "imported": tb is not None,
-                "book_id": bid,
-                "chapters": int(tb.get("chapters") or 0) if tb else 0,
-                "annotated": int(tb.get("annotated") or 0) if tb else 0,
-                "reviewed": int(tb.get("reviewed") or 0) if tb else 0,
-                "source_kind": str(tb.get("source_kind") or "") if tb else "",
-            },
-            "comic": {
-                "count": len([p for p in comics if not p.get("broken")]),
-                "projects": [
-                    {"project_id": p.get("project_id"), "title": p.get("title")}
-                    for p in comics
-                    if not p.get("broken")
-                ],
-            },
+            "t2vn": t2_block(tb, ""),
         })
 
     # T2VN 裡有、但 NS 未啟動或非書庫來源的書
@@ -149,57 +163,45 @@ def build_overview(ns_url: str, t2vn_url: str, comfy_hint: str = "") -> dict[str
         if src in seen_sources:
             continue
         bid = str(tb.get("book_id") or "")
-        comics = comic_by_book.get(bid, [])
         merged.append({
             "key": bid or src,
             "title": str(tb.get("display_name") or bid or src),
             "lang": str(tb.get("lang") or "zh-TW"),
             "needs_migration": False,
             "ns": None,
-            "t2vn": {
-                "imported": True,
-                "book_id": bid,
-                "chapters": int(tb.get("chapters") or 0),
-                "annotated": int(tb.get("annotated") or 0),
-                "reviewed": int(tb.get("reviewed") or 0),
-                "source_kind": str(tb.get("source_kind") or "library"),
-            },
-            "comic": {
-                "count": len([p for p in comics if not p.get("broken")]),
-                "projects": [
-                    {"project_id": p.get("project_id"), "title": p.get("title")}
-                    for p in comics
-                    if not p.get("broken")
-                ],
-            },
+            "t2vn": t2_block(tb, "library"),
         })
 
     for tb in t2_unmatched:
         bid = str(tb.get("book_id") or "")
-        comics = comic_by_book.get(bid, [])
         merged.append({
             "key": bid,
             "title": str(tb.get("display_name") or bid),
             "lang": str(tb.get("lang") or "zh-TW"),
             "needs_migration": False,
             "ns": None,
-            "t2vn": {
-                "imported": True,
-                "book_id": bid,
-                "chapters": int(tb.get("chapters") or 0),
-                "annotated": int(tb.get("annotated") or 0),
-                "reviewed": int(tb.get("reviewed") or 0),
-                "source_kind": str(tb.get("source_kind") or "import"),
-            },
-            "comic": {
-                "count": len([p for p in comics if not p.get("broken")]),
-                "projects": [
-                    {"project_id": p.get("project_id"), "title": p.get("title")}
-                    for p in comics
-                    if not p.get("broken")
-                ],
-            },
+            "t2vn": t2_block(tb, "import"),
         })
+
+    # Manga Studio 專案掛到對應的書
+    by_ns = {b["ns"]["id"].lower(): b for b in merged if b.get("ns")}
+    by_t2 = {b["t2vn"]["book_id"]: b for b in merged if b["t2vn"].get("book_id")}
+    comics: dict[int, list[dict[str, Any]]] = {}
+    unlinked = 0
+    for p in ms_projects:
+        if not isinstance(p, dict):
+            continue
+        src = p.get("source") if isinstance(p.get("source"), dict) else {}
+        ns_dir = str(p.get("ns_dir") or "").strip().lower()
+        row = by_ns.get(ns_dir) if ns_dir else None
+        if row is None and src.get("kind") == "t2vn":
+            row = by_t2.get(str(src.get("book_id") or ""))
+        if row is None:
+            unlinked += 1
+            continue
+        comics.setdefault(id(row), []).append(_ms_project_brief(p))
+    for row in merged:
+        row["comic"] = _comic_block(comics.get(id(row), []))
 
     return {
         "services": {
@@ -207,10 +209,17 @@ def build_overview(ns_url: str, t2vn_url: str, comfy_hint: str = "") -> dict[str
                 "url": ns_url,
                 "online": ns_cfg_ok or ns_books_ok,
                 "version": str((ns_cfg or {}).get("version") or "") if isinstance(ns_cfg, dict) else "",
+                "library": ns_library,
             },
             "t2vn": {
                 "url": t2vn_url,
                 "online": t2_cfg_ok or t2_books_ok,
+            },
+            "manga_studio": {
+                "url": ms_url,
+                "online": ms_ok,
+                "projects": len(ms_projects),
+                "unlinked": unlinked,
             },
             "comfyui": {
                 "url": comfy_url,
@@ -221,7 +230,122 @@ def build_overview(ns_url: str, t2vn_url: str, comfy_hint: str = "") -> dict[str
     }
 
 
-def make_handler(ns_url: str, t2vn_url: str, comfy_hint: str) -> type[BaseHTTPRequestHandler]:
+# ---------------------------------------------------------------- 路徑設定（suite.local.json）
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _merged_suite(base: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
+    """跟 start.ps1 一樣的合併規則：物件只合併一層，其他直接覆蓋。"""
+    out = json.loads(json.dumps(base))
+    for key, val in local.items():
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key].update(val)
+        else:
+            out[key] = val
+    return out
+
+
+def _guess_python(folder: str) -> str:
+    if not folder:
+        return ""
+    for venv in (".venv", "venv"):
+        cand = Path(folder) / venv / "Scripts" / "python.exe"
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
+def _check_suite(cfg: dict[str, Any]) -> dict[str, Any]:
+    """每個欄位的檢查結果：ok／warn＋訊息（只檢查存在與格式，不啟動任何東西）。"""
+    checks: dict[str, Any] = {}
+    for key in SERVICE_KEYS:
+        svc = cfg.get(key) or {}
+        row: dict[str, Any] = {}
+        d = str(svc.get("dir") or "").strip()
+        py = str(svc.get("python") or "").strip()
+        url = str(svc.get("url") or "").strip()
+        row["dir"] = ("ok", "") if d and Path(d).is_dir() else ("warn", "資料夾不存在" if d else "未填")
+        row["python"] = ("ok", "") if py and Path(py).is_file() else ("warn", "找不到 python.exe" if py else "未填")
+        row["url"] = ("ok", "") if url.startswith(("http://127.0.0.1:", "http://localhost:")) else ("warn", "要是 http://127.0.0.1:<埠>")
+        checks[key] = {k: {"status": v[0], "message": v[1]} for k, v in row.items()}
+    shared = cfg.get("shared") or {}
+    srow = {}
+    for f in ("library_dir", "comic_library_dir"):
+        v = str(shared.get(f) or "").strip()
+        srow[f] = ("ok", "") if not v or Path(v).is_dir() else ("warn", "資料夾不存在")
+    v = str(shared.get("tagcomplete_csv") or "").strip()
+    srow["tagcomplete_csv"] = ("ok", "") if not v or Path(v).is_file() else ("warn", "檔案不存在")
+    v = str(shared.get("comfyui_url") or "").strip()
+    srow["comfyui_url"] = ("ok", "") if not v or v.startswith(("http://", "https://")) else ("warn", "要是 http(s):// 網址")
+    checks["shared"] = {k: {"status": s, "message": m} for k, (s, m) in srow.items()}
+    return checks
+
+
+def suite_config_view() -> dict[str, Any]:
+    base = _read_json(SUITE_JSON)
+    local = _read_json(SUITE_LOCAL_JSON)
+    eff = _merged_suite(base, local)
+    return {
+        "base": {k: base.get(k) for k in (*SERVICE_KEYS, "shared")},
+        "local": {k: local.get(k) for k in (*SERVICE_KEYS, "shared") if k in local},
+        "effective": {k: eff.get(k) for k in (*SERVICE_KEYS, "shared")},
+        "checks": _check_suite(eff),
+        "local_path": str(SUITE_LOCAL_JSON),
+    }
+
+
+def save_suite_local(payload: dict[str, Any]) -> dict[str, Any]:
+    """把面板送來的值寫進 suite.local.json：跟 suite.json 一樣的值不寫（留空＝用預設）。
+
+    只動 SERVICE_KEYS 與 shared 這幾個欄位；suite.local.json 裡其他手寫的鍵原樣保留。
+    """
+    base = _read_json(SUITE_JSON)
+    local = _read_json(SUITE_LOCAL_JSON)
+    services = payload.get("services") if isinstance(payload.get("services"), dict) else {}
+    for key in SERVICE_KEYS:
+        given = services.get(key) if isinstance(services.get(key), dict) else {}
+        base_svc = base.get(key) or {}
+        over = {k: v for k, v in (local.get(key) or {}).items() if k not in SERVICE_FIELDS}
+        for f in SERVICE_FIELDS:
+            val = str(given.get(f) or "").strip()
+            if f == "python" and not val:
+                d = str(given.get("dir") or "").strip()
+                if d and d != str(base_svc.get("dir") or ""):
+                    val = _guess_python(d)
+            if f == "url":
+                val = val.rstrip("/")
+            if val and val != str(base_svc.get(f) or ""):
+                over[f] = val
+        if over:
+            local[key] = over
+        else:
+            local.pop(key, None)
+    shared_in = payload.get("shared") if isinstance(payload.get("shared"), dict) else {}
+    base_shared = base.get("shared") or {}
+    shared_over = {k: v for k, v in (local.get("shared") or {}).items() if k not in SHARED_FIELDS}
+    for f in SHARED_FIELDS:
+        val = str(shared_in.get(f) or "").strip()
+        if val and val != str(base_shared.get(f) or ""):
+            shared_over[f] = val
+    if shared_over:
+        local["shared"] = shared_over
+    else:
+        local.pop("shared", None)
+    if SUITE_LOCAL_JSON.is_file():
+        SUITE_LOCAL_JSON.with_name("suite.local.json.bak").write_bytes(SUITE_LOCAL_JSON.read_bytes())
+    tmp = SUITE_LOCAL_JSON.with_name("suite.local.json.tmp")
+    tmp.write_text(json.dumps(local, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(SUITE_LOCAL_JSON)
+    return suite_config_view()
+
+
+def make_handler(ns_url: str, t2vn_url: str, comfy_hint: str, ms_url: str = "") -> type[BaseHTTPRequestHandler]:
     class PortalHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -238,6 +362,40 @@ def make_handler(ns_url: str, t2vn_url: str, comfy_hint: str) -> type[BaseHTTPRe
             self.end_headers()
             self.wfile.write(data)
 
+        def _same_origin_write(self) -> bool:
+            """寫入要求：自訂標頭（跨站表單送不出來）＋ Origin（有的話）必須是 Portal 自己。"""
+            if self.headers.get("X-Portal") != "1":
+                return False
+            site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+            if site and site not in ("same-origin", "none"):
+                return False
+            origin = self.headers.get("Origin")
+            if origin:
+                netloc = urllib.parse.urlsplit(origin).netloc.lower()
+                if netloc != (self.headers.get("Host") or "").lower():
+                    return False
+            return True
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._is_local_host() or not self._same_origin_write():
+                self._send_bytes(403, "application/json; charset=utf-8", b'{"error":"forbidden"}')
+                return
+            path = urllib.parse.urlsplit(self.path).path
+            if path != "/api/suite-config":
+                self._send_bytes(404, "application/json; charset=utf-8", b'{"error":"not_found"}')
+                return
+            try:
+                length = min(int(self.headers.get("Content-Length") or 0), 65536)
+                payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                if not isinstance(payload, dict):
+                    raise ValueError("payload must be an object")
+                result = save_suite_local(payload)
+            except (ValueError, OSError) as exc:
+                body = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                self._send_bytes(400, "application/json; charset=utf-8", body)
+                return
+            self._send_bytes(200, "application/json; charset=utf-8", json.dumps(result, ensure_ascii=False).encode("utf-8"))
+
         def do_GET(self) -> None:  # noqa: N802
             if not self._is_local_host():
                 self._send_bytes(403, "text/plain; charset=utf-8", b"Forbidden: localhost only")
@@ -250,8 +408,12 @@ def make_handler(ns_url: str, t2vn_url: str, comfy_hint: str) -> type[BaseHTTPRe
                 self._send_bytes(200, "text/html; charset=utf-8", INDEX_HTML.read_bytes())
                 return
             if path == "/api/overview":
-                payload = build_overview(ns_url, t2vn_url, comfy_hint)
+                payload = build_overview(ns_url, t2vn_url, comfy_hint, ms_url)
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self._send_bytes(200, "application/json; charset=utf-8", body)
+                return
+            if path == "/api/suite-config":
+                body = json.dumps(suite_config_view(), ensure_ascii=False).encode("utf-8")
                 self._send_bytes(200, "application/json; charset=utf-8", body)
                 return
             if path == "/api/themes":
@@ -276,10 +438,11 @@ def main() -> None:
 
     ns_url = _env_url("NS_URL", DEFAULT_NS_URL)
     t2vn_url = _env_url("T2VN_URL", DEFAULT_T2VN_URL)
+    ms_url = _env_url("MS_URL", DEFAULT_MS_URL)
     comfy_hint = (os.environ.get("T2X_COMFYUI_URL") or "").strip().rstrip("/")
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(ns_url, t2vn_url, comfy_hint))
-    print(f"[portal] listening on http://{args.host}:{args.port} (NS={ns_url}, T2VN={t2vn_url})", flush=True)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(ns_url, t2vn_url, comfy_hint, ms_url))
+    print(f"[portal] listening on http://{args.host}:{args.port} (NS={ns_url}, T2VN={t2vn_url}, MS={ms_url})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
