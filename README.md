@@ -1,5 +1,7 @@
 # t2x-suite
 
+[繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
+
 **從長篇小說寫作，到視覺小說（VN）與日式頁漫改編的一站式本機創作套件。**
 
 `t2x-suite` 是統合 **Novel Studio**、**T2VN** 與 **Manga Studio** 的極薄整合中樞：負責統一啟動服務、注入跨專案跳轉環境變數，並提供一個唯讀的 **Portal 總覽儀表板**，讓你在同一個畫面掌握每一部作品在「寫作 → 視覺小說 → 頁漫」三條管線上的即時進度。

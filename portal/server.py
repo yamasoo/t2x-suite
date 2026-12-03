@@ -17,6 +17,8 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 INDEX_HTML = HERE / "index.html"
 THEMES_JSON = HERE / "themes.json"
+LOCALES_DIR = HERE / "locales"
+SUPPORTED_LANGS = ("zh-TW", "en", "ja")
 DEFAULT_NS_URL = "http://127.0.0.1:8765"
 DEFAULT_T2VN_URL = "http://127.0.0.1:7866"
 DEFAULT_MS_URL = "http://127.0.0.1:8010"
@@ -27,7 +29,7 @@ SUITE_LOCAL_JSON = SUITE_DIR / "suite.local.json"
 # 路徑設定面板可以改的欄位（寫進 suite.local.json；args 與 portal 本身不開放改）
 SERVICE_KEYS = ("novel_studio", "t2vn", "manga_studio")
 SERVICE_FIELDS = ("dir", "python", "url")
-SHARED_FIELDS = ("library_dir", "comic_library_dir", "comfyui_url", "tagcomplete_csv")
+SHARED_FIELDS = ("library_dir", "comic_library_dir", "comfyui_url", "tagcomplete_csv", "lang")
 
 
 def _env_url(name: str, fallback: str) -> str:
@@ -283,8 +285,21 @@ def _check_suite(cfg: dict[str, Any]) -> dict[str, Any]:
     srow["tagcomplete_csv"] = ("ok", "") if not v or Path(v).is_file() else ("warn", "檔案不存在")
     v = str(shared.get("comfyui_url") or "").strip()
     srow["comfyui_url"] = ("ok", "") if not v or v.startswith(("http://", "https://")) else ("warn", "要是 http(s):// 網址")
+    v = str(shared.get("lang") or "").strip()
+    srow["lang"] = ("ok", "") if not v or v in SUPPORTED_LANGS else ("warn", "支援 zh-TW / en / ja")
     checks["shared"] = {k: {"status": s, "message": m} for k, (s, m) in srow.items()}
     return checks
+
+
+def default_ui_lang() -> str:
+    env_lang = (os.environ.get("T2X_LANG") or "").strip()
+    if env_lang in SUPPORTED_LANGS:
+        return env_lang
+    eff = _merged_suite(_read_json(SUITE_JSON), _read_json(SUITE_LOCAL_JSON))
+    cfg_lang = str(((eff.get("shared") or {}).get("lang")) or "").strip()
+    if cfg_lang in SUPPORTED_LANGS:
+        return cfg_lang
+    return "zh-TW"
 
 
 def suite_config_view() -> dict[str, Any]:
@@ -405,7 +420,19 @@ def make_handler(ns_url: str, t2vn_url: str, comfy_hint: str, ms_url: str = "") 
                 if not INDEX_HTML.is_file():
                     self._send_bytes(404, "text/plain; charset=utf-8", b"index.html not found")
                     return
-                self._send_bytes(200, "text/html; charset=utf-8", INDEX_HTML.read_bytes())
+                html_text = INDEX_HTML.read_text(encoding="utf-8")
+                meta = f'<meta name="t2x-default-lang" content="{default_ui_lang()}" />'
+                html_text = html_text.replace("<head>", "<head>\n  " + meta, 1)
+                self._send_bytes(200, "text/html; charset=utf-8", html_text.encode("utf-8"))
+                return
+            if path.startswith("/locales/") and path.endswith(".json"):
+                code = path[len("/locales/"):-len(".json")]
+                if code in SUPPORTED_LANGS and code != "zh-TW":
+                    loc_path = LOCALES_DIR / f"{code}.json"
+                    if loc_path.is_file():
+                        self._send_bytes(200, "application/json; charset=utf-8", loc_path.read_bytes())
+                        return
+                self._send_bytes(404, "application/json; charset=utf-8", b'{"error":"not_found"}')
                 return
             if path == "/api/overview":
                 payload = build_overview(ns_url, t2vn_url, comfy_hint, ms_url)

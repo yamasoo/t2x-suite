@@ -367,6 +367,11 @@
         <a class="btn sm" href="https://github.com/yamasoo/t2x-suite" target="_blank" rel="noopener">GitHub ↗</a>
         <button id="paths-btn" class="btn sm" type="button" title="各專案資料夾、Python 與網址（寫進 suite.local.json）">路徑設定</button>
         <button id="theme-btn" class="btn sm" type="button" title="選擇或紀錄配色模板">配色模板</button>
+        <select id="lang-sel" class="btn sm" aria-label="語言" data-i18n-skip>
+          <option value="zh-TW">繁體中文</option>
+          <option value="en">English</option>
+          <option value="ja">日本語</option>
+        </select>
         <button id="refresh-btn" class="btn sm primary" type="button">重新整理</button>
       </div>
     </div>
@@ -501,6 +506,150 @@
 
     const enc = encodeURIComponent;
     let state = { data: null, mode: "all", q: "" };
+
+    /* ---- 輕量多語系（與 fekit/fe/i18n.js 同設計：繁中原文為鍵） ---- */
+    const I18N = (() => {
+      const SUPPORTED = ["zh-TW", "en", "ja"];
+      const CJK = /[\u3040-\u30ff\u3400-\u9fff]/;
+      const SKIP = new Set(["SCRIPT", "STYLE", "TEXTAREA", "PRE", "INPUT", "SVG", "svg"]);
+      const ATTRS = ["title", "placeholder", "aria-label"];
+      const originals = new WeakMap();
+      let lang = "zh-TW";
+      let exact = {};
+      let patterns = [];
+      let busy = false;
+
+      const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      function compile(key, val) {
+        const parts = key.split(/(\{\d+\})/);
+        const groups = {};
+        let g = 0, pat = "^";
+        for (const p of parts) {
+          const m = /^\{(\d+)\}$/.exec(p);
+          if (!m) { pat += escRe(p); continue; }
+          const id = m[1];
+          if (id in groups) pat += `\\${groups[id]}`;
+          else { g += 1; groups[id] = g; pat += "([\\s\\S]*?)"; }
+        }
+        return { re: new RegExp(pat + "$"), groups, to: val };
+      }
+      function build(tbl) {
+        exact = {}; patterns = [];
+        for (const [k, v] of Object.entries(tbl || {})) {
+          if (k.startsWith("_") || v === "==" || typeof v !== "string") continue;
+          if (/\{\d+\}/.test(k)) patterns.push(compile(k, v));
+          else exact[k] = v;
+        }
+        patterns.sort((a, b) => b.re.source.length - a.re.source.length);
+      }
+      function tr(text) {
+        if (lang === "zh-TW" || !text || !CJK.test(text)) return text;
+        const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
+        const core = m[2];
+        if (!core) return text;
+        let out = exact[core];
+        if (out === undefined) {
+          for (const e of patterns) {
+            const hit = e.re.exec(core);
+            if (hit) {
+              out = e.to.replace(/\{(\d+)\}/g, (a, id) => (id in e.groups ? tr(hit[e.groups[id]]) : a));
+              break;
+            }
+          }
+        }
+        return out === undefined ? text : m[1] + out + m[3];
+      }
+      function skipped(el, attrOnly) {
+        for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+          if (n.hasAttribute("data-i18n-skip")) return true;
+          if (!attrOnly && (SKIP.has(n.tagName) || n.isContentEditable)) return true;
+        }
+        return false;
+      }
+      function doText(node) {
+        if (skipped(node.parentElement, false)) return;
+        let seen = originals.get(node);
+        if (!seen || (node.nodeValue !== seen.shown && node.nodeValue !== seen.src)) {
+          seen = { src: node.nodeValue, shown: node.nodeValue };
+          originals.set(node, seen);
+        }
+        const next = tr(seen.src);
+        if (next !== node.nodeValue) node.nodeValue = next;
+        seen.shown = node.nodeValue;
+      }
+      function doAttrs(el) {
+        if (el.nodeType !== 1 || skipped(el, true)) return;
+        for (const name of ATTRS) {
+          if (!el.hasAttribute(name)) continue;
+          let rec = originals.get(el);
+          if (!rec) { rec = {}; originals.set(el, rec); }
+          const cur = el.getAttribute(name);
+          if (!rec[name] || (cur !== rec[name].shown && cur !== rec[name].src)) rec[name] = { src: cur, shown: cur };
+          const next = tr(rec[name].src);
+          if (next !== cur) el.setAttribute(name, next);
+          rec[name].shown = next;
+        }
+      }
+      function walk(root) {
+        if (!root) return;
+        if (root.nodeType === 3) { doText(root); return; }
+        if (root.nodeType !== 1 || root.hasAttribute("data-i18n-skip")) return;
+        doAttrs(root);
+        if (SKIP.has(root.tagName) || root.isContentEditable) return;
+        for (let c = root.firstChild; c; c = c.nextSibling) walk(c);
+      }
+      function apply() {
+        busy = true;
+        try {
+          document.title = tr(document.title);
+          walk(document.body);
+        } finally { busy = false; }
+      }
+      async function init() {
+        const stored = localStorage.getItem("t2x.lang");
+        const meta = (document.querySelector('meta[name="t2x-default-lang"]') || {}).content || "";
+        const picked = SUPPORTED.includes(stored) ? stored : (SUPPORTED.includes(meta) ? meta : "zh-TW");
+        lang = picked;
+        document.documentElement.lang = lang;
+        const sel = document.getElementById("lang-sel");
+        if (sel) {
+          sel.value = lang;
+          sel.onchange = () => { localStorage.setItem("t2x.lang", sel.value); location.reload(); };
+        }
+        if (lang !== "zh-TW") {
+          try {
+            const res = await fetch(`/locales/${encodeURIComponent(lang)}.json`, { cache: "no-store" });
+            if (res.ok) build(await res.json());
+          } catch (_) {}
+          apply();
+          const obs = new MutationObserver((recs) => {
+            if (busy) return;
+            busy = true;
+            try {
+              for (const r of recs) {
+                if (r.type === "childList") r.addedNodes.forEach(walk);
+                else if (r.type === "characterData") doText(r.target);
+                else if (r.type === "attributes") doAttrs(r.target);
+              }
+            } finally { busy = false; }
+          });
+          obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
+        }
+      }
+      return { init, tr, get lang() { return lang; } };
+    })();
+
+    /** 替跨服務連結附帶 ?lang=<目前語言>（保留 #hash），讓 NS / MS 即時跟隨 Portal 語言。 */
+    function withLang(url) {
+      if (!url) return url;
+      const code = I18N.lang;
+      if (!code) return url;
+      const hashIdx = url.indexOf("#");
+      const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+      const hash = hashIdx >= 0 ? url.slice(hashIdx) : "";
+      const sep = base.includes("?") ? "&" : "?";
+      return `${base}${sep}lang=${enc(code)}${hash}`;
+    }
 
     /* 色彩混合工具（供自訂模板自動推導柔色與邊框） */
     function hexToRgb(hex) {
@@ -736,7 +885,7 @@
           statusPill("服務", ns),
           el("div", { class: "actions" },
             el("a", { class: "btn sm", href: GH.ns, target: "_blank", rel: "noopener" }, "GitHub ↗"),
-            ns.url ? el("a", { class: "btn sm btn-ns", href: ns.url + "/", target: "novel_studio", rel: "noopener" }, "開啟 NS ↗") : null
+            ns.url ? el("a", { class: "btn sm btn-ns", href: withLang(ns.url + "/"), target: "novel_studio", rel: "noopener" }, "開啟 NS ↗") : null
           )
         )
       );
@@ -754,7 +903,7 @@
           statusPill("服務", t2),
           el("div", { class: "actions" },
             el("a", { class: "btn sm", href: GH.t2vn, target: "_blank", rel: "noopener" }, "GitHub ↗"),
-            t2.url ? el("a", { class: "btn sm btn-t2vn", href: t2.url + "/", target: "t2vn_studio", rel: "noopener" }, "開啟 T2VN ↗") : null
+            t2.url ? el("a", { class: "btn sm btn-t2vn", href: withLang(t2.url + "/"), target: "t2vn_studio", rel: "noopener" }, "開啟 T2VN ↗") : null
           )
         )
       );
@@ -771,7 +920,7 @@
         el("div", { class: "step-foot" },
           statusPill("服務", ms),
           el("div", { class: "actions" },
-            ms.url ? el("a", { class: "btn sm btn-t2c", href: ms.url + "/", target: "manga_studio", rel: "noopener" }, "開啟 MS ↗") : null
+            ms.url ? el("a", { class: "btn sm btn-t2c", href: withLang(ms.url + "/"), target: "manga_studio", rel: "noopener" }, "開啟 MS ↗") : null
           )
         )
       );
@@ -816,11 +965,11 @@
       tbody.replaceChildren(...rows.map((b) => {
         const titleCell = el("td", {},
           el("div", {},
-            el("strong", {}, b.title),
-            el("span", { class: "badge" }, b.lang || "zh-TW"),
+            el("strong", { "data-i18n-skip": "" }, b.title),
+            el("span", { class: "badge", "data-i18n-skip": "" }, b.lang || "zh-TW"),
             b.needs_migration ? el("span", { class: "badge warn" }, "待轉 v3") : null
           ),
-          el("div", { class: "mono" }, b.t2vn && b.t2vn.book_id && b.t2vn.book_id !== b.key
+          el("div", { class: "mono", "data-i18n-skip": "" }, b.t2vn && b.t2vn.book_id && b.t2vn.book_id !== b.key
             ? `${b.key} → ${b.t2vn.book_id}` : b.key)
         );
 
@@ -857,25 +1006,25 @@
 
         const acts = [];
         if (b.ns && nsUrl) {
-          acts.push(el("a", { class: "btn sm btn-ns", href: `${nsUrl}/#/b/${enc(b.ns.id)}`, target: "novel_studio", rel: "noopener" }, "NS 寫作 ↗"));
-          acts.push(el("a", { class: "btn sm btn-ns", href: `${nsUrl}/#/b/${enc(b.ns.id)}/bible`, target: "novel_studio", rel: "noopener" }, "NS 視覺卡 ↗"));
+          acts.push(el("a", { class: "btn sm btn-ns", href: withLang(`${nsUrl}/#/b/${enc(b.ns.id)}`), target: "novel_studio", rel: "noopener" }, "NS 寫作 ↗"));
+          acts.push(el("a", { class: "btn sm btn-ns", href: withLang(`${nsUrl}/#/b/${enc(b.ns.id)}/bible`), target: "novel_studio", rel: "noopener" }, "NS 視覺卡 ↗"));
         }
         if (b.t2vn && b.t2vn.imported && t2Url) {
           const bid = enc(b.t2vn.book_id);
-          acts.push(el("a", { class: "btn sm btn-t2vn", href: `${t2Url}/#/book/${bid}`, target: "t2vn_studio", rel: "noopener" }, "T2VN 校對 ↗"));
-          acts.push(el("a", { class: "btn sm btn-t2vn", href: `${t2Url}/#/book/${bid}/assets`, target: "t2vn_studio", rel: "noopener" }, "T2VN 外觀 ↗"));
+          acts.push(el("a", { class: "btn sm btn-t2vn", href: withLang(`${t2Url}/#/book/${bid}`), target: "t2vn_studio", rel: "noopener" }, "T2VN 校對 ↗"));
+          acts.push(el("a", { class: "btn sm btn-t2vn", href: withLang(`${t2Url}/#/book/${bid}/assets`), target: "t2vn_studio", rel: "noopener" }, "T2VN 外觀 ↗"));
         } else if (b.ns && t2Url) {
-          acts.push(el("a", { class: "btn sm primary", href: `${t2Url}/#/?source=${enc(b.ns.id)}`, target: "t2vn_studio", rel: "noopener" }, "匯入 T2VN ↗"));
+          acts.push(el("a", { class: "btn sm primary", href: withLang(`${t2Url}/#/?source=${enc(b.ns.id)}`), target: "t2vn_studio", rel: "noopener" }, "匯入 T2VN ↗"));
         }
         if (msUrl) {
           if (comicCount === 1) {
-            acts.push(el("a", { class: "btn sm btn-t2c", href: `${msUrl}/#/open?pid=${enc(b.comic.projects[0].id)}`, target: "manga_studio", rel: "noopener" }, "MS 漫畫 ↗"));
+            acts.push(el("a", { class: "btn sm btn-t2c", href: withLang(`${msUrl}/#/open?pid=${enc(b.comic.projects[0].id)}`), target: "manga_studio", rel: "noopener" }, "MS 漫畫 ↗"));
           } else if (comicCount > 1 && b.ns) {
-            acts.push(el("a", { class: "btn sm btn-t2c", href: `${msUrl}/#/open?ns=${enc(b.ns.id)}`, target: "manga_studio", rel: "noopener" }, `MS 漫畫（${comicCount}）↗`));
+            acts.push(el("a", { class: "btn sm btn-t2c", href: withLang(`${msUrl}/#/open?ns=${enc(b.ns.id)}`), target: "manga_studio", rel: "noopener" }, `MS 漫畫（${comicCount}）↗`));
           } else if (comicCount > 1) {
-            acts.push(el("a", { class: "btn sm btn-t2c", href: `${msUrl}/#/`, target: "manga_studio", rel: "noopener" }, `MS 漫畫（${comicCount}）↗`));
+            acts.push(el("a", { class: "btn sm btn-t2c", href: withLang(`${msUrl}/#/`), target: "manga_studio", rel: "noopener" }, `MS 漫畫（${comicCount}）↗`));
           } else if (b.ns) {
-            acts.push(el("a", { class: "btn sm", href: `${msUrl}/#/open?ns=${enc(nsKey(b.ns.id))}`, target: "manga_studio", rel: "noopener" }, "匯入 MS ↗"));
+            acts.push(el("a", { class: "btn sm", href: withLang(`${msUrl}/#/open?ns=${enc(nsKey(b.ns.id))}`), target: "manga_studio", rel: "noopener" }, "匯入 MS ↗"));
           }
         }
 
@@ -912,6 +1061,7 @@
       ["comic_library_dir", "MS 作品櫃資料夾", "MS 的 config.json 沒設 library 時才採用"],
       ["comfyui_url", "ComfyUI 網址", "例如 http://127.0.0.1:8188"],
       ["tagcomplete_csv", "TagComplete CSV", "danbooru.csv 的完整路徑"],
+      ["lang", "預設介面語言", "zh-TW / en / ja（啟動時傳給各服務當預設）"],
     ];
     const pathInputs = {};
 
@@ -983,7 +1133,10 @@
       document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !modal.hidden) modal.hidden = true; });
     }
 
-    initTheme();
+    I18N.init().then(() => {
+      initTheme();
+      load();
+    });
     document.getElementById("refresh-btn").onclick = load;
     document.getElementById("filter-q").oninput = (e) => { state.q = e.target.value; renderBooks(); };
     for (const btn of document.querySelectorAll("[data-mode]")) {
@@ -995,8 +1148,6 @@
         renderBooks();
       };
     }
-
-    load();
   </script>
 </body>
 </html>

@@ -197,6 +197,22 @@ class TestPortalOverview(unittest.TestCase):
             for val in t["tokens"].values():
                 self.assertRegex(val, r"^#[0-9a-fA-F]{6}$")
 
+    def test_locales_parity_and_shared_lang_check(self):
+        import json
+
+        locales = PORTAL_DIR / "locales"
+        en = json.loads((locales / "en.json").read_text(encoding="utf-8"))
+        ja = json.loads((locales / "ja.json").read_text(encoding="utf-8"))
+        en_keys = {k for k in en if not k.startswith("_")}
+        ja_keys = {k for k in ja if not k.startswith("_")}
+        self.assertEqual(en_keys, ja_keys)
+        self.assertGreater(len(en_keys), 50)
+
+        checks_ok = portal_server._check_suite({"shared": {"lang": "en"}})
+        self.assertEqual(checks_ok["shared"]["lang"]["status"], "ok")
+        checks_bad = portal_server._check_suite({"shared": {"lang": "fr"}})
+        self.assertEqual(checks_bad["shared"]["lang"]["status"], "warn")
+
 
 if __name__ == "__main__":
     unittest.main()

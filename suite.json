@@ -41,7 +41,8 @@
     "library_dir": "",
     "comfyui_url": "",
     "tagcomplete_csv": "",
-    "comic_library_dir": ""
+    "comic_library_dir": "",
+    "lang": ""
   },
   "open_browser": true,
   "open_targets": [

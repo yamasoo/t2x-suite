@@ -41,6 +41,7 @@ if ($cfg.shared) {
     if ($cfg.shared.comfyui_url) { $env:T2X_COMFYUI_URL = [string]$cfg.shared.comfyui_url }
     if ($cfg.shared.tagcomplete_csv) { $env:T2X_TAGCOMPLETE_CSV = [string]$cfg.shared.tagcomplete_csv }
     if ($cfg.shared.comic_library_dir) { $env:T2X_COMIC_LIBRARY_DIR = [string]$cfg.shared.comic_library_dir }
+    if ($cfg.shared.lang) { $env:T2X_LANG = [string]$cfg.shared.lang }
 }
 
 function Test-UrlListening([string]$Url) {
