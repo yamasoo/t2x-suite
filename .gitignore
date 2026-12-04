@@ -2,6 +2,7 @@
 suite.local.json
 suite.local.json.bak
 suite.local.json.tmp
+wiki/
 __pycache__/
 *.pyc
 .DS_Store

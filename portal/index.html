@@ -1027,6 +1027,43 @@
             acts.push(el("a", { class: "btn sm", href: withLang(`${msUrl}/#/open?ns=${enc(nsKey(b.ns.id))}`), target: "manga_studio", rel: "noopener" }, "匯入 MS ↗"));
           }
         }
+        if (b.ns || comicCount > 0 || (b.t2vn && b.t2vn.imported)) {
+          const wikiBtn = el("button", {
+            class: "btn sm",
+            type: "button",
+            title: "彙整 NS 設定集與 MS 視覺聖經為離線靜態 HTML Wiki",
+            onclick: async () => {
+              wikiBtn.disabled = true;
+              const origLabel = wikiBtn.textContent;
+              wikiBtn.textContent = I18N.tr("產生中…");
+              try {
+                const res = await fetch("/api/wiki/build", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", "X-Portal": "1" },
+                  body: JSON.stringify({
+                    key: b.key,
+                    title: b.title,
+                    ns_id: (b.ns && b.ns.id) || "",
+                    ms_ids: ((b.comic && b.comic.projects) || []).map((p) => p.id).filter(Boolean),
+                    t2vn_id: (b.t2vn && b.t2vn.book_id) || "",
+                    ns_library: nsLib,
+                    lang: I18N.lang,
+                  }),
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || res.status);
+                const win = window.open(data.url, "_blank", "noopener");
+                if (!win) location.assign(data.url);
+              } catch (err) {
+                alert(I18N.tr("產生 Wiki 失敗：") + (err && err.message ? err.message : err));
+              } finally {
+                wikiBtn.textContent = origLabel;
+                wikiBtn.disabled = false;
+              }
+            },
+          }, "本地 Wiki");
+          acts.push(wikiBtn);
+        }
 
         return el("tr", {}, titleCell, nsCell, t2Cell, comicCell, el("td", {}, el("div", { class: "actions" }, ...acts)));
       }));

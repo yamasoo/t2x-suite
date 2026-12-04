@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import mimetypes
 import os
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,6 +17,9 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import wiki as wiki_builder  # noqa: E402
 INDEX_HTML = HERE / "index.html"
 THEMES_JSON = HERE / "themes.json"
 LOCALES_DIR = HERE / "locales"
@@ -26,6 +31,7 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 SUITE_DIR = HERE.parent
 SUITE_JSON = SUITE_DIR / "suite.json"
 SUITE_LOCAL_JSON = SUITE_DIR / "suite.local.json"
+WIKI_DIR = SUITE_DIR / "wiki"
 # 路徑設定面板可以改的欄位（寫進 suite.local.json；args 與 portal 本身不開放改）
 SERVICE_KEYS = ("novel_studio", "t2vn", "manga_studio")
 SERVICE_FIELDS = ("dir", "python", "url")
@@ -360,6 +366,108 @@ def save_suite_local(payload: dict[str, Any]) -> dict[str, Any]:
     return suite_config_view()
 
 
+def _is_safe_segment(seg: str) -> bool:
+    s = str(seg or "").strip()
+    return bool(s) and "/" not in s and "\\" not in s and ".." not in s and s not in (".", "..")
+
+
+def _resolve_work_dirs(payload: dict[str, Any]) -> tuple[Path | None, list[Path], Path | None]:
+    """依 suite.json / suite.local.json 與各套件 config.json 唯讀解析作品的實際磁碟資料夾。"""
+    eff = _merged_suite(_read_json(SUITE_JSON), _read_json(SUITE_LOCAL_JSON))
+    shared = eff.get("shared") or {}
+
+    ns_id = str(payload.get("ns_id") or "").strip()
+    ns_dir: Path | None = None
+    if _is_safe_segment(ns_id):
+        ns_svc_dir = str(((eff.get("novel_studio") or {}).get("dir")) or "").strip()
+        ns_cfg_lib = ""
+        if ns_svc_dir:
+            ns_cfg_lib = str(_read_json(Path(ns_svc_dir) / "config.json").get("library") or "").strip()
+        candidates = [
+            str(payload.get("ns_library") or "").strip(),
+            str(shared.get("library_dir") or "").strip(),
+            ns_cfg_lib,
+            str(Path(ns_svc_dir) / "books") if ns_svc_dir else "",
+        ]
+        for root_str in candidates:
+            if not root_str:
+                continue
+            cand = Path(root_str) / ns_id
+            if cand.is_dir():
+                ns_dir = cand
+                break
+
+    raw_ms_ids = payload.get("ms_ids")
+    ms_ids = [str(x).strip() for x in raw_ms_ids if _is_safe_segment(str(x))] if isinstance(raw_ms_ids, list) else []
+    ms_dirs: list[Path] = []
+    if ms_ids:
+        ms_svc_dir = str(((eff.get("manga_studio") or {}).get("dir")) or "").strip()
+        ms_cfg_lib = ""
+        if ms_svc_dir:
+            ms_cfg_lib = str(_read_json(Path(ms_svc_dir) / "config.json").get("library") or "").strip()
+        ms_roots = [
+            str(shared.get("comic_library_dir") or "").strip(),
+            ms_cfg_lib,
+            str(Path(ms_svc_dir) / "projects") if ms_svc_dir else "",
+        ]
+        for mid in ms_ids:
+            for root_str in ms_roots:
+                if not root_str:
+                    continue
+                cand = Path(root_str) / mid
+                if cand.is_dir():
+                    ms_dirs.append(cand)
+                    break
+
+    t2vn_id = str(payload.get("t2vn_id") or "").strip()
+    t2vn_dir: Path | None = None
+    if _is_safe_segment(t2vn_id):
+        t2_svc_dir = str(((eff.get("t2vn") or {}).get("dir")) or "").strip()
+        if t2_svc_dir:
+            for sub in ("projects", "books", "data"):
+                cand = Path(t2_svc_dir) / sub / t2vn_id
+                if cand.is_dir():
+                    t2vn_dir = cand
+                    break
+
+    return ns_dir, ms_dirs, t2vn_dir
+
+
+def build_work_wiki(payload: dict[str, Any]) -> dict[str, Any]:
+    """建置指定作品的離線靜態 HTML Wiki 到 WIKI_DIR/<slug>/。"""
+    key = str(payload.get("key") or payload.get("ns_id") or payload.get("title") or "").strip()
+    title = str(payload.get("title") or key).strip()
+    lang = str(payload.get("lang") or default_ui_lang()).strip()
+    if lang not in SUPPORTED_LANGS:
+        lang = "zh-TW"
+
+    ns_dir, ms_dirs, t2vn_dir = _resolve_work_dirs(payload)
+    if ns_dir is None and not ms_dirs and t2vn_dir is None:
+        raise ValueError("找不到此作品的本機設定資料夾（請確認 NS 書庫或 MS 作品櫃路徑）")
+
+    slug = wiki_builder.safe_slug(key or title or "work")
+    wiki_root = WIKI_DIR.resolve()
+    out_dir = (wiki_root / slug).resolve()
+    if out_dir.parent != wiki_root:
+        raise ValueError("invalid wiki slug")
+
+    stats = wiki_builder.build_wiki(
+        out_dir=out_dir,
+        ns_dir=ns_dir,
+        ms_dirs=ms_dirs,
+        t2vn_dir=t2vn_dir,
+        title=title,
+        lang=lang,
+    )
+    return {
+        "ok": True,
+        "slug": slug,
+        "url": f"/wiki/{slug}/",
+        "path": stats["index_path"],
+        "stats": stats,
+    }
+
+
 def make_handler(ns_url: str, t2vn_url: str, comfy_hint: str, ms_url: str = "") -> type[BaseHTTPRequestHandler]:
     class PortalHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -396,7 +504,7 @@ def make_handler(ns_url: str, t2vn_url: str, comfy_hint: str, ms_url: str = "") 
                 self._send_bytes(403, "application/json; charset=utf-8", b'{"error":"forbidden"}')
                 return
             path = urllib.parse.urlsplit(self.path).path
-            if path != "/api/suite-config":
+            if path not in ("/api/suite-config", "/api/wiki/build"):
                 self._send_bytes(404, "application/json; charset=utf-8", b'{"error":"not_found"}')
                 return
             try:
@@ -404,7 +512,7 @@ def make_handler(ns_url: str, t2vn_url: str, comfy_hint: str, ms_url: str = "") 
                 payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
                 if not isinstance(payload, dict):
                     raise ValueError("payload must be an object")
-                result = save_suite_local(payload)
+                result = save_suite_local(payload) if path == "/api/suite-config" else build_work_wiki(payload)
             except (ValueError, OSError) as exc:
                 body = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
                 self._send_bytes(400, "application/json; charset=utf-8", body)
@@ -448,6 +556,36 @@ def make_handler(ns_url: str, t2vn_url: str, comfy_hint: str, ms_url: str = "") 
                     self._send_bytes(200, "application/json; charset=utf-8", b"[]")
                     return
                 self._send_bytes(200, "application/json; charset=utf-8", THEMES_JSON.read_bytes())
+                return
+            if path.startswith("/wiki/"):
+                rel = urllib.parse.unquote(path[len("/wiki/"):])
+                parts = [p for p in rel.split("/") if p]
+                if len(parts) == 1 and not path.endswith("/"):
+                    self.send_response(302)
+                    self.send_header("Location", path + "/")
+                    self.end_headers()
+                    return
+                if not parts:
+                    self._send_bytes(404, "text/plain; charset=utf-8", b"Wiki not found")
+                    return
+                wiki_root = WIKI_DIR.resolve()
+                target = (wiki_root / Path(*parts)).resolve()
+                if target.is_dir():
+                    target = (target / "index.html").resolve()
+                try:
+                    target.relative_to(wiki_root)
+                except ValueError:
+                    self._send_bytes(403, "text/plain; charset=utf-8", b"Forbidden")
+                    return
+                if not target.is_file():
+                    self._send_bytes(404, "text/plain; charset=utf-8", b"Wiki file not found")
+                    return
+                ctype, _ = mimetypes.guess_type(str(target))
+                if not ctype:
+                    ctype = "application/octet-stream"
+                if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+                    ctype += "; charset=utf-8"
+                self._send_bytes(200, ctype, target.read_bytes())
                 return
             self._send_bytes(404, "application/json; charset=utf-8", b'{"error":"not_found"}')
 
