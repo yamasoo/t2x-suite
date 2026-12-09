@@ -173,12 +173,18 @@
     .kit-t2c { background: var(--ok-soft); color: var(--ok); }
     .kit-comfy { background: var(--warn-soft); color: var(--warn); }
 
-    .btn-ns { border-color: var(--accent-soft); color: var(--accent); }
-    .btn-ns:hover { background: var(--accent-soft); border-color: var(--accent); }
-    .btn-t2vn { border-color: var(--info-soft); color: var(--info); }
-    .btn-t2vn:hover { background: var(--info-soft); border-color: var(--info); }
-    .btn-t2c { border-color: var(--ok-soft); color: var(--ok); }
-    .btn-t2c:hover { background: var(--ok-soft); border-color: var(--ok); }
+    .btn-ns { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+    .btn-ns:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+    .btn-t2vn { border-color: var(--info); color: var(--info); background: var(--info-soft); }
+    .btn-t2vn:hover { background: var(--info); border-color: var(--info); color: var(--on-accent); }
+    .btn-t2vn-solid { background: var(--info); border-color: var(--info); color: var(--on-accent); }
+    .btn-t2vn-solid:hover { filter: brightness(0.92); color: var(--on-accent); }
+    .btn-t2c { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
+    .btn-t2c:hover { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
+    .btn-t2c-solid { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
+    .btn-t2c-solid:hover { filter: brightness(0.92); color: var(--on-accent); }
+    .btn-wiki { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+    .btn-wiki:hover { background: var(--warn); border-color: var(--warn); color: var(--on-accent); }
 
     /* 步驟管線卡（Step 1 NS → Step 2 T2VN ／ Step 3 MS，兩條改編線平行） */
     /* 上游 NS → 分岔成兩條平行改編線（T2VN／MS） */
@@ -415,6 +421,8 @@
         <a href="https://github.com/yamasoo/t2x-suite" target="_blank" rel="noopener">t2x-suite ↗</a>
         <a href="https://github.com/yamasoo/novel-studio" target="_blank" rel="noopener">Novel Studio (NS) ↗</a>
         <a href="https://github.com/yamasoo/text_2_visual_novel" target="_blank" rel="noopener">T2VN ↗</a>
+        <a href="https://github.com/yamasoo/manga-studio" target="_blank" rel="noopener">Manga Studio (MS) ↗</a>
+        <a href="https://github.com/yamasoo/ComfyUI-Manga-Screentone" target="_blank" rel="noopener">ComfyUI-Manga-Screentone ↗</a>
       </div>
       <div>唯讀總覽（僅綁 127.0.0.1）· 各專案仍可完全獨立開發與啟動</div>
     </footer>
@@ -485,6 +493,7 @@
       suite: "https://github.com/yamasoo/t2x-suite",
       ns: "https://github.com/yamasoo/novel-studio",
       t2vn: "https://github.com/yamasoo/text_2_visual_novel",
+      ms: "https://github.com/yamasoo/manga-studio",
     };
 
     function el(tag, attrs, ...children) {
@@ -920,6 +929,7 @@
         el("div", { class: "step-foot" },
           statusPill("服務", ms),
           el("div", { class: "actions" },
+            el("a", { class: "btn sm", href: GH.ms, target: "_blank", rel: "noopener" }, "GitHub ↗"),
             ms.url ? el("a", { class: "btn sm btn-t2c", href: withLang(ms.url + "/"), target: "manga_studio", rel: "noopener" }, "開啟 MS ↗") : null
           )
         )
@@ -1014,7 +1024,7 @@
           acts.push(el("a", { class: "btn sm btn-t2vn", href: withLang(`${t2Url}/#/book/${bid}`), target: "t2vn_studio", rel: "noopener" }, "T2VN 校對 ↗"));
           acts.push(el("a", { class: "btn sm btn-t2vn", href: withLang(`${t2Url}/#/book/${bid}/assets`), target: "t2vn_studio", rel: "noopener" }, "T2VN 外觀 ↗"));
         } else if (b.ns && t2Url) {
-          acts.push(el("a", { class: "btn sm primary", href: withLang(`${t2Url}/#/?source=${enc(b.ns.id)}`), target: "t2vn_studio", rel: "noopener" }, "匯入 T2VN ↗"));
+          acts.push(el("a", { class: "btn sm btn-t2vn-solid", href: withLang(`${t2Url}/#/?source=${enc(b.ns.id)}`), target: "t2vn_studio", rel: "noopener" }, "匯入 T2VN ↗"));
         }
         if (msUrl) {
           if (comicCount === 1) {
@@ -1024,12 +1034,12 @@
           } else if (comicCount > 1) {
             acts.push(el("a", { class: "btn sm btn-t2c", href: withLang(`${msUrl}/#/`), target: "manga_studio", rel: "noopener" }, `MS 漫畫（${comicCount}）↗`));
           } else if (b.ns) {
-            acts.push(el("a", { class: "btn sm", href: withLang(`${msUrl}/#/open?ns=${enc(nsKey(b.ns.id))}`), target: "manga_studio", rel: "noopener" }, "匯入 MS ↗"));
+            acts.push(el("a", { class: "btn sm btn-t2c-solid", href: withLang(`${msUrl}/#/open?ns=${enc(nsKey(b.ns.id))}`), target: "manga_studio", rel: "noopener" }, "匯入 MS ↗"));
           }
         }
         if (b.ns || comicCount > 0 || (b.t2vn && b.t2vn.imported)) {
           const wikiBtn = el("button", {
-            class: "btn sm",
+            class: "btn sm btn-wiki",
             type: "button",
             title: "彙整 NS 設定集與 MS 視覺聖經為離線靜態 HTML Wiki",
             onclick: async () => {
